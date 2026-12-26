@@ -350,6 +350,16 @@ export interface PurchasePaymentEntry {
   notes: string;
 }
 
+export interface TaxLine {
+  taxableValue: number;
+  sgstPercentage: number;
+  cgstPercentage: number;
+  igstPercentage: number;
+  sgstAmount: number;
+  cgstAmount: number;
+  igstAmount: number;
+}
+
 export interface PurchaseReportFormData {
   _id?: string;
   partyInvoiceNumber: string;
@@ -366,6 +376,7 @@ export interface PurchaseReportFormData {
   cgstAmount: number;
   sgstAmount: number;
   totalAmount: number;
+  taxLines?: TaxLine[];
   notes: string;
   createdAt?: string;
   updatedAt?: string;

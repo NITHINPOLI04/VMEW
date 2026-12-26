@@ -2,13 +2,15 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Search, Trash2, ClipboardList, PlusCircle, Edit, Download,
-  Calendar, CheckCircle2, ReceiptText, ArrowUpDown, ChevronDown, ChevronLeft,
+  Calendar, CheckCircle2, ReceiptText, ArrowUpDown, ChevronDown, ChevronRight, ChevronLeft,
   FileCheck, Clock, AlertTriangle, IndianRupee, X, Plus,
   FileText, ShieldCheck, Loader2, SlidersHorizontal,
 } from 'lucide-react';
 import { usePurchaseReportStore } from '../stores/purchaseReportStore';
 import { useFinancialYearStore } from '../stores/financialYearStore';
 import { PurchaseReport, PurchasePaymentEntry } from '../types';
+import { getLineRate, getTaxLines } from '../utils/purchaseTaxLines';
+import { round2 } from '../utils/calcEngine';
 import { notify } from '../utils/notify';
 import { useConfirm } from '../components/ConfirmDialog';
 import CustomSelect from '../components/CustomSelect';
@@ -455,6 +457,17 @@ const PurchaseReportLibrary: React.FC = () => {
   const [togglingGstId, setTogglingGstId] = useState<string | null>(null);
   const [bulkFiling, setBulkFiling] = useState(false);
 
+  // Expanded multi-rate rows
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const toggleExpanded = (id: string) => {
+    setExpandedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   // Filter panel (like BillLibrary)
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
   const filterPanelRef = useRef<HTMLDivElement>(null);
@@ -681,6 +694,78 @@ const PurchaseReportLibrary: React.FC = () => {
     notify.success('Exported successfully!');
   };
 
+  const handleRateWiseExport = () => {
+    const exportData: Record<string, any>[] = [];
+    let rowIndex = 0;
+    let totalTaxable = 0;
+    let totalIgst = 0;
+    let totalCgst = 0;
+    let totalSgst = 0;
+
+    sortedItems.forEach((r) => {
+      const lines = getTaxLines(r);
+      const dateStr = new Date(r.date).toLocaleDateString('en-IN');
+      const gstStatus = r.gstFiled ? 'Filed' : 'Not Filed';
+      const gstFiledDate = r.gstFiledDate ? new Date(r.gstFiledDate).toLocaleDateString('en-IN') : '';
+      const paymentStatus = r.paymentStatus || 'Unpaid';
+      const paymentMethod = r.payments?.[r.payments.length - 1]?.mode || '';
+      const refNo = r.payments?.[r.payments.length - 1]?.referenceNumber || '';
+
+      lines.forEach((line) => {
+        rowIndex += 1;
+        const igstVal = r.taxType === 'igst' ? line.igstAmount : 0;
+        const cgstVal = r.taxType === 'igst' ? 0 : line.cgstAmount;
+        const sgstVal = r.taxType === 'igst' ? 0 : line.sgstAmount;
+
+        totalTaxable += line.taxableValue || 0;
+        totalIgst += igstVal || 0;
+        totalCgst += cgstVal || 0;
+        totalSgst += sgstVal || 0;
+
+        exportData.push({
+          'S.No': rowIndex,
+          'Date': dateStr,
+          'Party Invoice No.': r.partyInvoiceNumber,
+          'Party Name': r.partyName,
+          'Party GST': r.partyGst || '',
+          'Invoice Value': r.totalAmount,
+          'Rate %': getLineRate(line, r.taxType),
+          'Taxable Value': line.taxableValue,
+          'IGST': igstVal,
+          'CGST': cgstVal,
+          'SGST': sgstVal,
+          'GST Status': gstStatus,
+          'GST Filed Date': gstFiledDate,
+          'Payment Status': paymentStatus,
+          'Payment Method': paymentMethod,
+          'Reference No.': refNo,
+        });
+      });
+    });
+
+    exportData.push({
+      'S.No': 'Total',
+      'Date': '',
+      'Party Invoice No.': '',
+      'Party Name': '',
+      'Party GST': '',
+      'Invoice Value': '',
+      'Rate %': '',
+      'Taxable Value': round2(totalTaxable),
+      'IGST': round2(totalIgst),
+      'CGST': round2(totalCgst),
+      'SGST': round2(totalSgst),
+      'GST Status': '',
+      'GST Filed Date': '',
+      'Payment Status': '',
+      'Payment Method': '',
+      'Reference No.': '',
+    });
+
+    exportStandardExcel(exportData, 'Rate-wise Purchase Reports', `Purchase_Reports_${selectedYear.replace('-', '_')}_RateWise.xlsx`);
+    notify.success('Rate-wise report exported successfully!');
+  };
+
   const indexOfLastItem = currentPage * itemsPerPage;
   const indexOfFirstItem = indexOfLastItem - itemsPerPage;
   const currentItems = sortedItems.slice(indexOfFirstItem, indexOfLastItem);
@@ -850,9 +935,12 @@ const PurchaseReportLibrary: React.FC = () => {
                 <ChevronDown size={11} className="opacity-60" />
               </button>
               {exportOpen && (
-                <div ref={exportRef} className="dropdown-panel right-0 top-full mt-2 w-56 z-50">
+                <div ref={exportRef} className="dropdown-panel right-0 top-full mt-2 w-60 z-50">
                   <button onClick={() => { handleExport(); setExportOpen(false); }} className="dropdown-item">
-                    Export to Excel
+                    Export (Standard)
+                  </button>
+                  <button onClick={() => { handleRateWiseExport(); setExportOpen(false); }} className="dropdown-item">
+                    Export (Rate-wise / GSTR-2B)
                   </button>
                 </div>
               )}
@@ -880,10 +968,33 @@ const PurchaseReportLibrary: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {currentItems.map((item) => (
-                    <tr key={item._id} className="hover:bg-slate-50 transition-colors">
+                  {currentItems.map((item) => {
+                    const lines = getTaxLines(item);
+                    const isMultiRate = lines.length > 1;
+                    const isExpanded = isMultiRate && expandedIds.has(item._id);
+                    return (
+                    <React.Fragment key={item._id}>
+                    <tr className="hover:bg-slate-50 transition-colors">
                       <td data-label="Invoice No." className="md:pl-6">
-                        <span className="font-semibold text-blue-600">{item.partyInvoiceNumber}</span>
+                        <div className="flex items-center gap-1.5">
+                          {isMultiRate && (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); toggleExpanded(item._id); }}
+                              aria-expanded={isExpanded}
+                              aria-label={isExpanded ? `Collapse rates for ${item.partyInvoiceNumber}` : `Expand rates for ${item.partyInvoiceNumber}`}
+                              className="p-0.5 rounded hover:bg-slate-200/70 text-slate-500 transition-colors shrink-0"
+                            >
+                              {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                            </button>
+                          )}
+                          <span className="font-semibold text-blue-600">{item.partyInvoiceNumber}</span>
+                          {isMultiRate && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
+                              {lines.length} rates
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td data-label="Date" className="text-slate-500 whitespace-nowrap">
                         {new Date(item.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
@@ -978,7 +1089,47 @@ const PurchaseReportLibrary: React.FC = () => {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    {isExpanded && lines.map((line, idx) => {
+                      const ratePct = getLineRate(line, item.taxType);
+                      const lineTotal = round2(
+                        (line.taxableValue || 0) +
+                        (line.igstAmount || 0) +
+                        (line.cgstAmount || 0) +
+                        (line.sgstAmount || 0)
+                      );
+                      return (
+                        <tr key={`${item._id}-line-${idx}`} className="bg-slate-50/70 text-slate-500">
+                          <td data-label="Rate" className="md:pl-12 text-xs font-medium text-slate-500">
+                            {ratePct}% rate
+                          </td>
+                          <td className="text-xs text-slate-400">—</td>
+                          <td className="text-xs text-slate-400">—</td>
+                          <td data-label="Tax" className="text-xs text-slate-500 whitespace-nowrap">
+                            {item.taxType === 'igst' ? (
+                              <div className="flex flex-col gap-0.5">
+                                <span className="text-[10px] text-slate-400 font-semibold">IGST</span>
+                                <span>₹{(line.igstAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-0.5">
+                                <span><span className="text-slate-400 text-[10px] font-semibold mr-1">C</span>₹{(line.cgstAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                                <span><span className="text-slate-400 text-[10px] font-semibold mr-1">S</span>₹{(line.sgstAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                              </div>
+                            )}
+                          </td>
+                          <td data-label="Line Total" className="text-xs text-slate-500 whitespace-nowrap">
+                            <span className="font-medium">₹{lineTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                            <span className="text-slate-400 text-[10px] block mt-0.5">Taxable: ₹{(line.taxableValue || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                          </td>
+                          <td />
+                          <td />
+                          <td />
+                        </tr>
+                      );
+                    })}
+                    </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

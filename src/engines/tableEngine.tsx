@@ -285,7 +285,7 @@ export const TaxFieldsRow: React.FC<{
         <>
           <div>
             <label className="block text-xs font-medium text-slate-500 mb-1">SGST %</label>
-            <input type="number" value={item.sgstPercentage}
+            <input type="number" min="0" max="100" step="any" value={item.sgstPercentage}
               onChange={e => onChange('sgstPercentage', e.target.value)}
               className={inputClass} />
           </div>
@@ -295,7 +295,7 @@ export const TaxFieldsRow: React.FC<{
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-500 mb-1">CGST %</label>
-            <input type="number" value={item.cgstPercentage}
+            <input type="number" min="0" max="100" step="any" value={item.cgstPercentage}
               onChange={e => onChange('cgstPercentage', e.target.value)}
               className={inputClass} />
           </div>
@@ -308,7 +308,7 @@ export const TaxFieldsRow: React.FC<{
         <>
           <div className="md:col-span-2">
             <label className="block text-xs font-medium text-slate-500 mb-1">IGST %</label>
-            <input type="number" value={item.igstPercentage}
+            <input type="number" min="0" max="100" step="any" value={item.igstPercentage}
               onChange={e => onChange('igstPercentage', e.target.value)}
               className={inputClass} />
           </div>

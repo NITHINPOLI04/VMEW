@@ -92,6 +92,23 @@ function App() {
     };
   }, []);
 
+  // Prevent mouse-wheel scrolling from changing values in focused number inputs across all forms
+  useEffect(() => {
+    const handleWheel = (e: WheelEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement &&
+        target.type === 'number' &&
+        document.activeElement === target
+      ) {
+        target.blur();
+      }
+    };
+
+    document.addEventListener('wheel', handleWheel, { passive: true });
+    return () => document.removeEventListener('wheel', handleWheel);
+  }, []);
+
   if (isInitializing) {
     return <AppSkeleton />;
   }

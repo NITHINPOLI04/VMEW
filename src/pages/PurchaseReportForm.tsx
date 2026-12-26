@@ -1,13 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ChevronLeft, Save, Loader2, FileText, FileSpreadsheet, ChevronsUpDown, PlusCircle, IndianRupee, StickyNote } from 'lucide-react';
+import { ChevronLeft, Save, Loader2, FileText, FileSpreadsheet, ChevronsUpDown, PlusCircle, IndianRupee, StickyNote, Plus, X } from 'lucide-react';
 import { usePurchaseReportStore } from '../stores/purchaseReportStore';
 import { useContactStore } from '../stores/contactStore';
 import { useFinancialYearStore } from '../stores/financialYearStore';
 import { getInitialPurchaseReport } from '../config/documentConfigs';
 import { notify } from '../utils/notify';
 import { TaxFieldsRow } from '../engines/tableEngine';
-import { roundGrandTotal } from '../utils/calcEngine';
+import { round2, roundGrandTotal } from '../utils/calcEngine';
+import { TaxLine } from '../types';
+import {
+  computeTaxLineAmounts,
+  getDuplicateRateIndices,
+  getTaxLines,
+  sumTaxLines,
+} from '../utils/purchaseTaxLines';
 import CustomDatePicker from '../components/CustomDatePicker';
 import FormSkeleton from '../components/FormSkeleton';
 
@@ -23,7 +30,13 @@ const PurchaseReportForm: React.FC = () => {
   const { suppliers, fetchSuppliers, addSupplier } = useContactStore();
   const selectedFY = useFinancialYearStore(s => s.selectedFY);
 
-  const [formData, setFormData] = useState<any>(getInitialPurchaseReport());
+  const [formData, setFormData] = useState<any>(() => {
+    const initial = getInitialPurchaseReport();
+    return {
+      ...initial,
+      taxLines: getTaxLines(initial),
+    };
+  });
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [loading, setLoading] = useState(false);
   const [pageLoading, setPageLoading] = useState(false);
@@ -52,9 +65,13 @@ const PurchaseReportForm: React.FC = () => {
       setPageLoading(true);
       fetchReport(editId)
         .then((data) => {
-          setFormData({
+          const merged = {
             ...getInitialPurchaseReport(),
             ...data,
+          };
+          setFormData({
+            ...merged,
+            taxLines: getTaxLines(data),
           });
           setSelectedDate(new Date(data.date));
         })
@@ -66,66 +83,53 @@ const PurchaseReportForm: React.FC = () => {
     }
   }, [editId, fetchReport, navigate]);
 
-  // Tax calculation helper matching BillForm percentages
-  const calculateTaxAmounts = (
-    taxableVal: number,
-    taxType: string,
-    sgstPct: number,
-    cgstPct: number,
-    igstPct: number
-  ) => {
-    const tv = Number(taxableVal) || 0;
-    if (taxType === 'igst') {
-      const igstPctNum = Number(igstPct) || 0;
-      const igstAmt = (tv * igstPctNum) / 100;
-      return {
-        taxType: 'igst',
-        taxableValue: tv,
-        igstPercentage: igstPctNum,
-        igstAmount: igstAmt,
-        sgstPercentage: Number(sgstPct) || 0,
-        sgstAmount: 0,
-        cgstPercentage: Number(cgstPct) || 0,
-        cgstAmount: 0,
-        totalAmount: tv + igstAmt,
-      };
-    } else {
-      const sgstPctNum = Number(sgstPct) || 0;
-      const cgstPctNum = Number(cgstPct) || 0;
-      const sgstAmt = (tv * sgstPctNum) / 100;
-      const cgstAmt = (tv * cgstPctNum) / 100;
-      return {
-        taxType: 'sgstcgst',
-        taxableValue: tv,
-        sgstPercentage: sgstPctNum,
-        sgstAmount: sgstAmt,
-        cgstPercentage: cgstPctNum,
-        cgstAmount: cgstAmt,
-        igstPercentage: Number(igstPct) || 0,
-        igstAmount: 0,
-        totalAmount: tv + sgstAmt + cgstAmt,
-      };
-    }
+  const taxLines: TaxLine[] = formData.taxLines && formData.taxLines.length > 0
+    ? formData.taxLines
+    : getTaxLines(formData);
+  const duplicateIndices = getDuplicateRateIndices(taxLines, formData.taxType);
+  const summary = sumTaxLines(taxLines);
+  const roundedTotal = roundGrandTotal(summary.rawTotal);
+
+  const syncFormWithLines = (nextLines: TaxLine[], nextTaxType: string) => {
+    const sums = sumTaxLines(nextLines);
+    const single = nextLines.length === 1 ? nextLines[0] : null;
+    return {
+      taxType: nextTaxType,
+      taxLines: nextLines,
+      taxableValue: sums.taxableValue,
+      sgstAmount: sums.sgstAmount,
+      cgstAmount: sums.cgstAmount,
+      igstAmount: sums.igstAmount,
+      sgstPercentage: single ? single.sgstPercentage : 0,
+      cgstPercentage: single ? single.cgstPercentage : 0,
+      igstPercentage: single ? single.igstPercentage : 0,
+      totalAmount: roundGrandTotal(sums.rawTotal),
+    };
   };
 
   const handleChange = (name: string, value: any) => {
     setFormData((prev: any) => {
-      let updated = { ...prev, [name]: value };
-
-      if (name === 'taxableValue' || name === 'taxType') {
-        const tv = name === 'taxableValue' ? Number(value) || 0 : Number(prev.taxableValue) || 0;
-        const tt = name === 'taxType' ? value : prev.taxType;
-        const taxComputed = calculateTaxAmounts(
-          tv,
-          tt,
-          prev.sgstPercentage ?? 9,
-          prev.cgstPercentage ?? 9,
-          prev.igstPercentage ?? 18
-        );
-        updated = { ...updated, ...taxComputed };
+      if (name === 'taxType') {
+        const currentLines: TaxLine[] = prev.taxLines && prev.taxLines.length > 0
+          ? prev.taxLines
+          : getTaxLines(prev);
+        const converted = currentLines.map((line) => {
+          if (value === 'igst') {
+            const igstPct = line.igstPercentage > 0
+              ? line.igstPercentage
+              : round2((line.sgstPercentage || 0) + (line.cgstPercentage || 0));
+            return computeTaxLineAmounts({ ...line, igstPercentage: igstPct }, 'igst');
+          } else {
+            const half = round2((line.igstPercentage || 0) / 2);
+            const sgstPct = line.sgstPercentage > 0 || line.cgstPercentage > 0 ? line.sgstPercentage : half;
+            const cgstPct = line.sgstPercentage > 0 || line.cgstPercentage > 0 ? line.cgstPercentage : half;
+            return computeTaxLineAmounts({ ...line, sgstPercentage: sgstPct, cgstPercentage: cgstPct }, 'sgstcgst');
+          }
+        });
+        return { ...prev, ...syncFormWithLines(converted, value) };
       }
 
-      return updated;
+      return { ...prev, [name]: value };
     });
 
     // Party name autocomplete
@@ -138,18 +142,51 @@ const PurchaseReportForm: React.FC = () => {
     }
   };
 
-  const handleTaxAdjustmentChange = (field: string, value: string) => {
+  const handleLineTaxableChange = (index: number, value: string) => {
+    const tv = parseFloat(value) || 0;
+    setFormData((prev: any) => {
+      const currentLines: TaxLine[] = prev.taxLines && prev.taxLines.length > 0 ? prev.taxLines : getTaxLines(prev);
+      const nextLines = currentLines.map((line, idx) =>
+        idx === index ? computeTaxLineAmounts({ ...line, taxableValue: tv }, prev.taxType) : line
+      );
+      return { ...prev, ...syncFormWithLines(nextLines, prev.taxType) };
+    });
+  };
+
+  const handleLineTaxFieldChange = (index: number, field: string, value: string) => {
     const numVal = parseFloat(value) || 0;
     setFormData((prev: any) => {
-      const updated = { ...prev, [field]: numVal };
-      const taxComputed = calculateTaxAmounts(
-        updated.taxableValue,
-        updated.taxType,
-        field === 'sgstPercentage' ? numVal : (updated.sgstPercentage ?? 9),
-        field === 'cgstPercentage' ? numVal : (updated.cgstPercentage ?? 9),
-        field === 'igstPercentage' ? numVal : (updated.igstPercentage ?? 18)
+      const currentLines: TaxLine[] = prev.taxLines && prev.taxLines.length > 0 ? prev.taxLines : getTaxLines(prev);
+      const nextLines = currentLines.map((line, idx) =>
+        idx === index ? computeTaxLineAmounts({ ...line, [field]: numVal }, prev.taxType) : line
       );
-      return { ...updated, ...taxComputed };
+      return { ...prev, ...syncFormWithLines(nextLines, prev.taxType) };
+    });
+  };
+
+  const handleAddTaxLine = () => {
+    setFormData((prev: any) => {
+      const currentLines: TaxLine[] = prev.taxLines && prev.taxLines.length > 0 ? prev.taxLines : getTaxLines(prev);
+      if (currentLines.length >= 6) return prev;
+      const newLine: TaxLine = {
+        taxableValue: 0,
+        sgstPercentage: 0,
+        cgstPercentage: 0,
+        igstPercentage: 0,
+        sgstAmount: 0,
+        cgstAmount: 0,
+        igstAmount: 0,
+      };
+      return { ...prev, ...syncFormWithLines([...currentLines, newLine], prev.taxType) };
+    });
+  };
+
+  const handleRemoveTaxLine = (index: number) => {
+    setFormData((prev: any) => {
+      const currentLines: TaxLine[] = prev.taxLines && prev.taxLines.length > 0 ? prev.taxLines : getTaxLines(prev);
+      if (currentLines.length <= 1) return prev;
+      const nextLines = currentLines.filter((_, idx) => idx !== index);
+      return { ...prev, ...syncFormWithLines(nextLines, prev.taxType) };
     });
   };
 
@@ -173,7 +210,14 @@ const PurchaseReportForm: React.FC = () => {
 
     if (!formData.partyName?.trim()) { notify.error('Party Name is required'); return; }
     if (!formData.partyInvoiceNumber?.trim()) { notify.error('Party Invoice Number is required'); return; }
-    if (!formData.taxableValue || formData.taxableValue <= 0) { notify.error('Taxable Value must be greater than 0'); return; }
+    if (taxLines.some(l => !l.taxableValue || l.taxableValue <= 0)) {
+      notify.error('Each tax line must have a Taxable Value greater than 0');
+      return;
+    }
+    if (duplicateIndices.size > 0) {
+      notify.error('This rate is already used on another line. Combine them.');
+      return;
+    }
 
     setLoading(true);
     try {
@@ -192,8 +236,9 @@ const PurchaseReportForm: React.FC = () => {
         } catch (_) { /* non-critical: ignore if supplier save fails */ }
       }
 
-      const roundedTotal = roundGrandTotal(formData.totalAmount);
-      const finalData = { ...formData, date: selectedDate.toISOString(), totalAmount: roundedTotal };
+      const normalizedLines = taxLines.map((line) => computeTaxLineAmounts(line, formData.taxType));
+      const synced = syncFormWithLines(normalizedLines, formData.taxType);
+      const finalData = { ...formData, ...synced, date: selectedDate.toISOString() };
 
       if (isEditing && editId) {
         await updateReport(editId, finalData);
@@ -406,46 +451,115 @@ const PurchaseReportForm: React.FC = () => {
               </div>
             </div>
             <div className="p-6 space-y-4">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 ml-1">
-                  Taxable Value <span className="text-red-500 ml-1">*</span>
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-slate-400">₹</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={formData.taxableValue || ''}
-                    onChange={e => handleChange('taxableValue', Number(e.target.value) || 0)}
-                    placeholder="0.00"
-                    className={`${inputClass} pl-8`}
-                    required
-                  />
-                </div>
+              {/* Rate-wise Tax Lines */}
+              <div className="space-y-3">
+                {taxLines.map((line, idx) => {
+                  const isDuplicate = duplicateIndices.has(idx);
+                  return (
+                    <div
+                      key={idx}
+                      className={`p-4 rounded-xl border ${
+                        isDuplicate
+                          ? 'bg-rose-50/40 border-rose-300'
+                          : 'bg-slate-50 border-dashed border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-end gap-4">
+                        <div className="w-full lg:w-52 shrink-0">
+                          <label className="block text-xs font-medium text-slate-500 mb-1">
+                            Taxable Value <span className="text-red-500">*</span>
+                          </label>
+                          <div className="relative">
+                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">₹</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={line.taxableValue || ''}
+                              onChange={e => handleLineTaxableChange(idx, e.target.value)}
+                              placeholder="0.00"
+                              className="w-full pl-7 pr-3 py-1.5 text-sm rounded border border-slate-300 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                              required
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex-1">
+                          <TaxFieldsRow
+                            taxType={formData.taxType}
+                            item={line}
+                            onChange={(field, val) => handleLineTaxFieldChange(idx, field, val)}
+                          />
+                        </div>
+
+                        {taxLines.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveTaxLine(idx)}
+                            aria-label={`Remove tax line ${idx + 1}`}
+                            title="Remove rate line"
+                            className="self-end lg:mb-1 p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {isDuplicate && (
+                        <p className="mt-2 text-xs font-semibold text-rose-600">
+                          This rate is already used on another line. Combine them.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
-              {/* Tax Adjustments - Sub-panel style matching BillForm & screenshot */}
-              <div className="mt-4 p-4 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                <div className="flex items-center gap-3 text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-3">
-                  <span>TAX ADJUSTMENTS</span>
-                  <div className="h-px flex-1 bg-slate-200/50"></div>
-                </div>
-                <TaxFieldsRow
-                  taxType={formData.taxType}
-                  item={formData}
-                  onChange={handleTaxAdjustmentChange}
-                  compact
-                />
-              </div>
+              {taxLines.length < 6 && (
+                <button
+                  type="button"
+                  onClick={handleAddTaxLine}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-600 hover:text-blue-700 hover:bg-blue-50 border border-dashed border-blue-200 rounded-xl transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add another rate
+                </button>
+              )}
 
-              {/* Total Amount Display */}
+              {/* Totals Summary Box */}
               <div className="mt-6 pt-5 border-t border-slate-100 space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 rounded-xl p-4 border border-slate-100">
+                  <div>
+                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Taxable Total</p>
+                    <p className="text-sm font-bold text-slate-800 mt-0.5">{fmtAmount(summary.taxableValue)}</p>
+                  </div>
+                  {formData.taxType === 'igst' ? (
+                    <div>
+                      <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">IGST Total</p>
+                      <p className="text-sm font-bold text-slate-800 mt-0.5">{fmtAmount(summary.igstAmount)}</p>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">SGST Total</p>
+                        <p className="text-sm font-bold text-slate-800 mt-0.5">{fmtAmount(summary.sgstAmount)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">CGST Total</p>
+                        <p className="text-sm font-bold text-slate-800 mt-0.5">{fmtAmount(summary.cgstAmount)}</p>
+                      </div>
+                    </>
+                  )}
+                  <div>
+                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Total Amount</p>
+                    <p className="text-base font-bold text-slate-900 mt-0.5">{fmtAmount(roundedTotal)}</p>
+                  </div>
+                </div>
+
                 {/* Round Off (automatic — same threshold logic as bills) */}
                 {(() => {
-                  const rounded = roundGrandTotal(formData.totalAmount);
-                  const delta = rounded - formData.totalAmount;
-                  return delta !== 0 ? (
+                  const delta = roundedTotal - summary.rawTotal;
+                  return Math.abs(delta) > 0.0001 ? (
                     <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50 rounded-xl border border-slate-100">
                       <span className="text-sm font-semibold text-slate-600">Round Off</span>
                       <span className={`text-xs font-bold ${delta >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>
@@ -454,13 +568,6 @@ const PurchaseReportForm: React.FC = () => {
                     </div>
                   ) : null;
                 })()}
-
-                <div className="flex items-center justify-between bg-gradient-to-r from-slate-50 to-blue-50/50 rounded-xl px-5 py-4 border border-slate-200/80">
-                  <span className="text-sm font-bold text-slate-600">Total Amount</span>
-                  <span className="text-xl font-bold text-slate-900">
-                    {fmtAmount(roundGrandTotal(formData.totalAmount))}
-                  </span>
-                </div>
               </div>
             </div>
           </div>
@@ -502,7 +609,7 @@ const PurchaseReportForm: React.FC = () => {
             </button>
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || duplicateIndices.size > 0}
               className="flex items-center gap-2 px-6 py-2.5 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors shadow-sm disabled:opacity-50"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
